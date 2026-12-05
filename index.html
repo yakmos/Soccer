@@ -859,6 +859,7 @@
         .ra-rule-title { font-weight: 900; }
         .ra-rule-text { color: var(--text-muted); font-size: 0.86rem; }
         .ra-edit-btn, .ra-act { background: none; border: 1px solid var(--border-color); color: var(--text-main); border-radius: 8px; padding: 6px 10px; font-family: 'Heebo', sans-serif; font-size: 0.8rem; font-weight: 800; cursor: pointer; white-space: nowrap; }
+        .ra-acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
         .ra-act.danger { border-color: rgba(239,68,68,0.45); color: #F87171; }
         .ra-hint { color: var(--text-muted); font-size: 0.8rem; line-height: 1.5; margin-top: 6px; }
         .ra-list { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
@@ -6604,7 +6605,13 @@ function updateAutoPreview() {
     box.classList.remove('err');
     const now = Date.now();
     const occ = RegAuto.occurrences(v.sched, new Date(now), 14);
-    const ex = occ.find(o => o.opensAt.getTime() > now) || occ[0];
+    const first = occ[0];
+    // המשחק הקרוב שמועד הפתיחה שלו כבר עבר — ההרשמה אליו נפתחת מיד עם השמירה
+    if (first && first.opensAt.getTime() <= now) {
+        box.textContent = `למשחק ${RegAuto.gamePhrase({ gameAt: first.gameAt })}, ההרשמה תיפתח מיד עם השמירה.`;
+        return;
+    }
+    const ex = occ.find(o => o.opensAt.getTime() > now) || first;
     box.textContent = ex
         ? `לדוגמה: למשחק ${RegAuto.gamePhrase({ gameAt: ex.gameAt })}, ההרשמה תיפתח ${RegAuto.whenPhrase(ex.opensAt, now)}.`
         : '';
@@ -6649,12 +6656,12 @@ async function syncAutoRegs(sched, reschedule) {
     const occ = RegAuto.occurrences(sched, new Date(nowMs), RegAuto.HORIZON_DAYS);
     const regsCol = groupRef.collection('registrations');
     const existing = await RegAuto.fetchUpcoming(groupRef, 40);
-    // תאריך שכבר נפתחה אליו הרשמה ידנית (פתוחה או סגורה) — לא פותחים אותו שוב
+    // תאריך שיש לו הרשמה ידנית פתוחה — לא פותחים אותו שוב (הרשמה ידנית שנסגרה לא חוסמת)
     const dates = Array.from(new Set(occ.map(o => o.gameDateRaw)));
     const manualDates = new Set();
     for (let i = 0; i < dates.length; i += 10) {
         const snap = await regsCol.where('gameDateRaw', 'in', dates.slice(i, i + 10)).get();
-        snap.forEach(d => { const x = d.data(); if (!x.gameAt) manualDates.add(x.gameDateRaw); });
+        snap.forEach(d => { const x = d.data(); if (!x.gameAt && x.open) manualDates.add(x.gameDateRaw); });
     }
     const occByKey = new Map(occ.map(o => [o.key, o]));
     const haveKeys = new Set(), haveIds = new Set();
@@ -6769,7 +6776,8 @@ function renderAutoPanel() {
             act = `<button type="button" class="ra-act danger" onclick="toggleAutoReg('${id}', false)">סגור</button>`;
         } else if (st === 'soon') {
             state = `<div class="ra-state">⏰ תיפתח ${escAdminText(RegAuto.whenPhrase(r.opensAt, now))}</div>`;
-            act = `<button type="button" class="ra-act" onclick="toggleAutoReg('${id}', false)">אין משחק</button>`;
+            act = `<div class="ra-acts"><button type="button" class="ra-act" onclick="openAutoRegNow('${id}')">פתח עכשיו</button>`
+                + `<button type="button" class="ra-act" onclick="toggleAutoReg('${id}', false)">אין משחק</button></div>`;
         } else if (st === 'off') {
             state = '<div class="ra-state off">⛔ לא מתקיים</div>';
             act = `<button type="button" class="ra-act" onclick="toggleAutoReg('${id}', true)">החזר</button>`;
@@ -6802,6 +6810,22 @@ async function toggleAutoReg(regId, open) {
     } catch (e) {
         console.error('toggle registration', e);
         alert('שגיאה בעדכון: ' + AdminAuth.errorMessage(e));
+    }
+}
+
+// פתיחה מיידית של הרשמה שעוד לא נפתחה (בלי לחכות למועד הקבוע). זמן השרת, כדי שחוקי האבטחה יתירו מיד
+async function openAutoRegNow(regId) {
+    const r = autoRegs.find(x => x.id === regId);
+    if (!confirm(`לפתוח עכשיו את ההרשמה למשחק ${r ? RegAuto.gamePhrase(r) : ''}?`)) return;
+    try {
+        await groupRef.collection('registrations').doc(regId).update({
+            open: true, opensAt: firebase.firestore.FieldValue.serverTimestamp()
+        });
+        showToast('ההרשמה נפתחה ✅', 'success');
+        refreshAutoReg();
+    } catch (e) {
+        console.error('open registration now', e);
+        alert('שגיאה בפתיחה: ' + AdminAuth.errorMessage(e));
     }
 }
 
