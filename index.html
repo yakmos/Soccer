@@ -36,6 +36,7 @@
     <script src="tour.js?v=20261014b"></script>
     <script src="reg-ring.js?v=20261014b"></script>
     <script src="reg-auto.js?v=1"></script>
+    <script src="team-review.js?v=1"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 
     <style>
@@ -529,6 +530,18 @@
         body.is-admin .gk-btn { display: inline-block; }
 
         .team-stats-row { display: flex; gap: 10px; margin-bottom: 15px; font-size: 0.9rem; }
+        /* הערות למנהל על כל קבוצה (team-review.js) */
+        .team-review { margin-bottom: 15px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border-color); background: var(--bg-color); text-align: right; font-size: 0.88rem; line-height: 1.5; }
+        .team-review:empty { display: none !important; }
+        .tr-char { color: var(--text-muted); }
+        .tr-char b { color: var(--text-main); }
+        .tr-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+        .tr-list li { border-inline-start: 3px solid #F59E0B; padding-inline-start: 9px; color: var(--text-muted); }
+        .tr-list li.lv3 { border-color: var(--danger); }
+        .tr-list li.lv1 { border-color: var(--edit-color); }
+        .tr-list b { display: block; color: var(--text-main); }
+        .tr-new { display: inline-block; margin-inline-start: 6px; padding: 0 7px; border-radius: 6px; font-size: 0.72rem; font-weight: 800; color: #FCD34D; background: rgba(252,211,77,0.12); border: 1px solid rgba(252,211,77,0.35); }
+        .tr-ok { margin-top: 6px; color: #34D399; font-weight: 700; }
         .pitch { background: linear-gradient(180deg, #166534 0%, #14532D 100%); border: 2px solid rgba(255,255,255,0.2); border-radius: 8px; padding: 15px 5px; position: relative; overflow: hidden; box-shadow: inset 0 0 20px rgba(0,0,0,0.5); }
         .pitch::before { content: ''; position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: 120px; height: 40px; border: 2px solid rgba(255,255,255,0.15); border-top: none; border-radius: 0 0 60px 60px; }
         .pitch::after { content: ''; position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); width: 120px; height: 40px; border: 2px solid rgba(255,255,255,0.15); border-bottom: none; border-radius: 60px 60px 0 0; }
@@ -4623,6 +4636,7 @@ async function run() {
         const sorted = [...t].sort((a,b) => gkPickScore(a) - gkPickScore(b));
         return sorted[0]?.id || null;
     });
+    reviewBeforeSwap = null;   // חלוקה חדשה: אין "לפני החילוף" להשוות אליו
     let gameData = { gkIds, hasFixedGk, teamWins: Array(groupSettings.numTeams).fill(0), timestamp: firebase.firestore.FieldValue.serverTimestamp() };
     best.forEach((teamArr, idx) => { gameData[`team${idx+1}`] = teamArr; });
     await gameRef.set(gameData);
@@ -4769,6 +4783,7 @@ async function performSwap(idA, teamA, idB, teamB) {
     const iB = activeTeams[teamB].findIndex(p => p.id === idB);
     if (iA === -1 || iB === -1) { clearSwapSelection(); return; }
 
+    reviewBeforeSwap = reviewTeams();   // חוות הדעת לפני החילוף, כדי לסמן מה הוא שינה
     const pA = activeTeams[teamA][iA];
     const pB = activeTeams[teamB][iB];
     activeTeams[teamA][iA] = pB;
@@ -4784,6 +4799,8 @@ async function performSwap(idA, teamA, idB, teamB) {
     // Re-render both affected team cards
     reRenderTeamCard(teamA);
     reRenderTeamCard(teamB);
+    renderTeamReviews();   // ההערות הן ביחס לשאר הקבוצות, ולכן גם קבוצה שלא השתתפה בחילוף מתעדכנת
+    toastSwapReview();
 
     // Flash the two swapped cards
     setTimeout(() => {
@@ -4800,6 +4817,48 @@ function reRenderTeamCard(teamIndex) {
     const isFixed = activeHasFixedGk ? activeHasFixedGk[teamIndex] : false;
     const currentGkId = activeGkIds ? activeGkIds[teamIndex] : null;
     container.innerHTML = renderTeamCardContent(activeTeams[teamIndex], teamIndex, isFixed, currentGkId, activeWins[teamIndex] || 0);
+}
+
+// ========== הערות למנהל על ההרכבים (team-review.js) ==========
+let reviewBeforeSwap = null;   // חוות הדעת שלפני החילוף האחרון
+
+function reviewTeams() {
+    if (!activeTeams || !window.TeamReview) return null;
+    return TeamReview.analyze(activeTeams, { names: SHARE_TEAM_NAMES, hasFixedGk: activeHasFixedGk, customParams });
+}
+
+function renderTeamReviews() {
+    const review = reviewTeams();
+    if (!review) return;
+    const change = reviewBeforeSwap && reviewBeforeSwap.teams.length === review.teams.length ? TeamReview.diff(reviewBeforeSwap, review) : null;
+    review.teams.forEach((t, i) => {
+        const el = document.getElementById(`team-review-${i}`);
+        if (!el) return;
+        const isNew = n => !!change && change.added.some(x => x.team === i && x.type === n.type);
+        const solved = change ? change.solved.filter(x => x.team === i) : [];
+        let html = '';
+        if (t.character) html += `<div class="tr-char"><b>🧠 חוות דעת:</b> ${escAdminText(t.character)}</div>`;
+        if (t.notes.length) html += `<ul class="tr-list">${t.notes.slice(0, TeamReview.T.maxNotes).map(n =>
+            `<li class="lv${n.level}"><b>${escAdminText(n.title)}${isNew(n) ? '<span class="tr-new">חדש אחרי החילוף</span>' : ''}</b>${escAdminText(n.text)}</li>`).join('')}</ul>`;
+        else if (review.enough) html += `<div class="tr-ok">✅ אין הערות, ההרכב נראה טוב</div>`;
+        if (solved.length) html += `<div class="tr-ok">✅ החילוף פתר: ${solved.map(x => escAdminText(x.title)).join(', ')}</div>`;
+        if (!review.enough && i === 0 && review.unrated.length) html += `<div class="tr-char">🧠 לרוב השחקנים אין עדיין דירוג, ולכן אין על מה לבסס חוות דעת על הקבוצות.</div>`;
+        else if (review.enough) {
+            const un = activeTeams[i].filter(p => p && review.unrated.includes(p.name)).map(p => p.name);
+            if (un.length) html += `<div class="tr-char" style="margin-top:6px;">עדיין בלי דירוג: ${escAdminText(un.join(', '))}. ההערות כאן פחות מדויקות.</div>`;
+        }
+        el.innerHTML = html;
+    });
+}
+
+// אחרי חילוף המנהל לא תמיד רואה את הקבוצה שנפגעה, ולכן גם הודעה קצרה
+function toastSwapReview() {
+    const after = reviewTeams();
+    if (!after || !reviewBeforeSwap) return;
+    const { added, solved } = TeamReview.diff(reviewBeforeSwap, after);
+    const line = x => `${SHARE_TEAM_NAMES[x.team] || `קבוצה ${x.team + 1}`}: ${x.title}`;
+    if (added.length) showToast(`⚠️ ${line(added[0])}${added.length > 1 ? ` (ועוד ${added.length - 1})` : ''}`, 'error');
+    else if (solved.length) showToast(`✅ נפתר: ${line(solved[0])}`, 'success');
 }
 
 function renderPitchCard(p, icon, roleName) {
@@ -4888,6 +4947,7 @@ function renderTeamCardContent(t, i, isFixed, currentGkId, wins) {
             <span class="stat-badge stat-def">🛡️ הגנה: ${defTotal}</span>
             <span class="stat-badge stat-att">🎯 התקפה: ${attTotal}</span>
         </div>
+        <div class="team-review admin-only" id="team-review-${i}"></div>
         <div class="pitch">
             <div class="pitch-row">${gkCard}</div>
             ${defKeys.length>0 ? `<div class="pitch-row">${defKeys.map(k => renderPitchCard(roles[k],'🛡️',k)).join('')}</div>` : ''}
@@ -4920,6 +4980,7 @@ function displayTeams(teams, gkIds, hasFixedGk, wins) {
 
     r.innerHTML = content;
     r.style.display = 'block';
+    renderTeamReviews();
 
     // Click outside → cancel swap
     r.addEventListener('click', e => {
